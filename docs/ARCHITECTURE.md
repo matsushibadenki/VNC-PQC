@@ -71,8 +71,43 @@ Once approved, the host encrypts each complete encoded desktop update using the 
 
 The signaling service handles one paired deployment and exchanges complete offers and answers. Reconnecting after an ICE failure starts a new ICE negotiation, TLS handshake, host approval, and framebuffer reset. The browser viewer still needs the Rust bridge. A browser-only client requires interoperable browser or WebAssembly cryptography and transport validation. Passkeys are planned for account authentication.
 
+## VNC server interoperability
+
+The planned VNC server is an opt-in RFB 3.8 listener on the host. It lets standard VNC clients view or control the desktop through the same Rust capture and input services used by the existing PQC viewer. The RFB listener will own per-client encoding and update state. The host will retain ownership of capture, display geometry, session approval, input permission and disconnect. [RFB (RFC 6143)](https://www.rfc-editor.org/rfc/rfc6143.html).
+
+- Start with Raw framebuffer rectangles, common true-color pixel formats, full and incremental framebuffer requests, and keyboard and pointer events. Honor the client's advertised encodings and add a compressed encoding only after cross-client testing.
+- Bind the RFB listener to loopback by default. Any remote RFB access must use an explicitly configured, authenticated tunnel. The tunnel determines whether that access has PQC protection. Apply the host's view/control approval to each session and release pressed keys and buttons on disconnect. Show the legacy connection separately from the native PQC session in host status.
+- Keep the RFB listener on a separately configured endpoint. Standard VNC clients receive RFB on that endpoint. Native and browser viewers use the approved PQC profiles described above. The host will never switch a PQC session to RFB automatically.
+
+## Low-latency remote control
+
+The performance goal is to minimize input-to-photon latency under a fixed image-quality target. The first candidate is a versioned PQC application profile over the current WebRTC/ICE/TURN foundation. It separates input and control from screen updates. The native client can also evaluate QUIC on a direct UDP route. Compare both against the current lossless-only profile before selecting defaults. [WebRTC data channels (RFC 8831)](https://www.rfc-editor.org/rfc/rfc8831.html), [QUIC TLS (RFC 9001)](https://www.rfc-editor.org/rfc/rfc9001.html), [QUIC datagrams (RFC 9221)](https://www.rfc-editor.org/rfc/rfc9221.html).
+
+### Transport and scheduling
+
+| Traffic | Delivery and scheduling |
+| --- | --- |
+| Approval, key and button transitions, input reset, and display geometry | Small, reliable ordered messages on a dedicated control stream. Dispatch approved input ahead of screen work. Include click coordinates with button transitions and retain the host's release-on-disconnect behavior. |
+| Pointer motion | Coalesce to the latest absolute position before sending. When an authenticated datagram path is available, use sequence numbers and the current display generation to discard stale positions. Reliable button transitions mark ordering boundaries so delayed motion cannot overwrite the coordinates associated with a click. |
+| Moving screen regions | Carry hardware-encoded video on a paced WebRTC RTP track using SFrame. Skip expired work and request a fresh keyframe whenever decoding can no longer continue from its current reference frames. Reduce bitrate, resolution, or capture rate when the network queue grows. |
+| Static text and desktop corrections | Send lossless regions on a separate reliable, lower-priority channel. Tag corrections with the display generation and the frame revision they apply to. Drop superseded corrections so old tiles cannot overwrite newer video. |
+
+WebRTC retains TURN for networks where direct ICE connectivity fails. The QUIC candidate uses reliable streams for control and lossless refresh, with datagrams for motion and time-sensitive media when the measured path supports them. When UDP is blocked, keep the existing WebRTC profile available via TURN over TCP or TLS where deployed and verified. Require the same hybrid key exchange, paired-device proofs and host approval on all PQC paths. Keep screen payloads SFrame-protected in the internet profile and require authenticated, replay-checked protection for input sent outside the reliable control stream. Until that datagram protection is available, coalesce pointer events on the protected reliable stream. [RTP (RFC 3550)](https://www.rfc-editor.org/rfc/rfc3550.html), [SFrame (RFC 9605)](https://www.rfc-editor.org/rfc/rfc9605.html), [Hybrid TLS key agreement (RFC 10024)](https://www.rfc-editor.org/rfc/rfc10024.html).
+
+### Capture and presentation
+
+On macOS, start with continuous ScreenCaptureKit capture and VideoToolbox H.264 in real-time mode with frame reordering disabled. Hand the newest capture to the encoder through a bounded queue and discard obsolete captures before encoding. Use hardware decode where available and present through the Rust-owned wgpu surface on the native client. Keep frame buffers in native memory or GPU resources wherever the operating system supports it. Keep the Tauri WebView on the command and status path. [ScreenCaptureKit stream](https://developer.apple.com/documentation/screencapturekit/scstream), [VideoToolbox real-time option](https://developer.apple.com/documentation/videotoolbox/kvtcompressionpropertykey_realtime), [VideoToolbox frame reordering](https://developer.apple.com/documentation/videotoolbox/kvtcompressionpropertykey_allowframereordering).
+
+Begin with a video stream for motion and apply lossless corrections after motion stops. Benchmark a tile-only path for text-heavy content. Add per-region video selection only if measurements show that the extra processing improves responsiveness or bandwidth at equivalent visual quality. Use bounded queues and one congestion budget so video congestion reduces video quality before it delays control messages. Cap correction chunks and verify that a large refresh can interleave with small WebRTC control messages under packet loss.
+
+### Performance validation
+
+- Measure from physical input to the corresponding visible change on the viewer with a high-speed camera or a shared hardware timer. Use monotonic per-device traces for capture, encode, transport, decode and presentation to attribute delays. Report p50, p95 and p99 latency alongside frame pacing, bandwidth, and CPU/GPU usage.
+- Compare the existing lossless transport, the WebRTC candidate and the native QUIC candidate on matched hardware and display refresh rates. Exercise clicks, drags, scrolling, and text-heavy screens across wired LAN, Wi-Fi and forced TURN. Record RTT, jitter, loss, and bandwidth in each run.
+- Use 50 ms p50 and 85 ms p95 on a 1080p60 LAN as the initial acceptance targets, with lossless text recovery within 300 ms after motion stops. Set a native LAN stretch target of 35 ms p50 and 60 ms p95 on wired paths with RTT at or below 2 ms. Treat these figures as goals before measurement. Promote a new default only if it improves tail latency at comparable visual quality and maintains reliable clicks, key releases, and reconnects.
+
 ## Platform and hosting roadmap
 
-The host capture adapters are intended to remain platform-specific. Moving regions can use low-latency hardware video, starting with VideoToolbox on macOS, followed by Media Foundation on Windows and VA-API on Linux. The host can refresh idle regions with lossless tiles and can send cursor motion separately. The native viewer is intended to keep its current Rust document and renderer ownership model as panels and monitors expand.
+Keep capture and encoding adapters platform-specific. After validating the macOS pipeline, evaluate Media Foundation hardware encoding on Windows and VA-API on Linux. The native viewer retains the Rust document and renderer ownership model as panels and monitors expand.
 
 For hosted operation, the proposed XServer VPS Cloud App VPS runs the app and signaling plane. Managed PostgreSQL holds account and device state; NFS serves shared application artifacts when needed. A separate regular VPS can run TURN and independent workers. Workers should use an authenticated HTTPS API or job queue for communication with the cloud app. The media path may traverse TURN, which cannot decode the endpoint payload under the implemented TLS and SFrame transport.
