@@ -1,0 +1,18 @@
+[package]
+name = "vnc-desktop"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+pqc-kit.workspace = true
+rustls.workspace = true
+tokio.workspace = true
+vnc-core.workspace = true
+tauri = { version = "2.13", features = ["unstable"] }
+wgpu = { version = "27", default-features = false, features = ["std", "metal", "dx12", "vulkan", "wgsl"] }
+pollster = "0.4"
+
+[build-dependencies]
+tauri-build = "2.8"

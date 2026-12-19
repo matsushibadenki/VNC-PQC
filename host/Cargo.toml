@@ -1,0 +1,15 @@
+[package]
+name = "vnc-host"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+pqc-kit.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+serde_json.workspace = true
+vnc-core.workspace = true
+
+[build-dependencies]
+cc = "1"

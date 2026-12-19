@@ -1,0 +1,16 @@
+[package]
+name = "vnc-pqc"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+aws-lc-rs.workspace = true
+axum = { version = "0.8", features = ["ws"] }
+base64.workspace = true
+pqc-kit.workspace = true
+rustls.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+vnc-core.workspace = true

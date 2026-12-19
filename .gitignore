@@ -1,0 +1,13 @@
+/target/
+/.vnc-pqc/
+/desktop/gen/schemas/
+.DS_Store
+/node_modules/
+/web/node_modules/
+/web/dist/
+.env
+.env.*
+*.key
+*.pem
+*.p12
+*.log
