@@ -2,7 +2,9 @@
 
 VNC PQC is a supervised remote desktop for a macOS host and a browser or native desktop viewer. The host approves each session in its local terminal. Choose **View** to see the primary display or **Control** to send pointer and keyboard events. Changed regions are sent as lossless tiles over an authenticated TLS 1.3 connection with mandatory hybrid post-quantum key exchange.
 
-The browser viewer uses a local Rust process for connection setup and cryptography. The Tauri 2 viewer shares the same interface and renders frames in a native wgpu window. Both interfaces support English, Japanese, and Simplified Chinese.
+Internet mode uses WebRTC, authenticated TURN when a relay is required, and SFrame encryption for desktop frames. A local Rust process runs the browser viewer’s transport and cryptography. The Tauri 2 viewer shares the same interface and renders frames in a native wgpu window. Both interfaces support English, Japanese, and Simplified Chinese.
+
+![Browser viewer displaying a synthetic desktop over a protected WebRTC session](docs/images/internet-session.jpg)
 
 ## Requirements
 
@@ -36,7 +38,9 @@ target/debug/vnc-pqc init viewer .vnc-pqc/viewer
 
 Exchange only the public files over a trusted channel. Copy the viewer's `identity.pub` to `.vnc-pqc/viewer.pub` on the host. Copy the host's `identity.pub` and `tls.pem` to `.vnc-pqc/host.pub` and `.vnc-pqc/host.pem` on the viewer. Keep `identity.key` and `tls.key` on the device that created them. Rotating the host certificate or either identity requires re-pairing.
 
-## Start the host
+## LAN usage
+
+### Start the host
 
 Use a foreground terminal on the host. Substitute its actual private LAN IP address for `192.168.1.20`.
 
@@ -47,7 +51,7 @@ target/debug/vnc-host .vnc-pqc/host .vnc-pqc/viewer.pub 192.168.1.20:8561
 
 Grant the permissions needed for the intended session type and relaunch the host if macOS requests it. Enter the displayed `allow N` or `deny N` command when a paired viewer requests access. Enter `stop` to end sharing or press **Ctrl+C** to exit. The host binds to loopback when the address is omitted.
 
-## Open a viewer
+### Open a viewer
 
 **Browser**
 
@@ -76,16 +80,21 @@ target/debug/vnc-pqc browser .vnc-pqc/viewer .vnc-pqc/host/tls.pem .vnc-pqc/host
 
 Run the commands in separate terminals. The synthetic host publishes a moving test pattern and does not generate operating-system input.
 
+## Connect over the internet
+
+Deploy the signaling service behind HTTPS and configure an authenticated TURN server. Pair the same host and viewer as above and start both with `--internet CONFIG`. See [Internet deployment](docs/INTERNET.md) for the service commands, endpoint configuration, and a relay-only verification procedure.
+
 ## Design and verification
 
 - [Architecture](docs/ARCHITECTURE.md)
+- [Internet deployment](docs/INTERNET.md)
 - [Roadmap](docs/ROADMAP.md)
 - [Vendored PQC Kit](vendor/pqc-kit/UPSTREAM.md)
 
 ```sh
 cargo test --locked
-cargo test --locked -p pqc-kit
+cargo test --locked -p vnc-rtc -p pqc-kit
 cargo check --locked -p vnc-desktop
 ```
 
-The transport integration test binds an ephemeral loopback port and generates a temporary certificate with OpenSSL.
+The integration tests use ephemeral loopback TCP and UDP ports. They exercise direct and relay-only WebRTC using an authenticated TURN test server, along with hybrid device authentication and SFrame validation. The hybrid TLS test generates a temporary certificate with OpenSSL.

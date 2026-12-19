@@ -9,7 +9,10 @@
 | 🟢 [Done] | Localize the shared UI in English, Japanese, and Simplified Chinese. |
 | ⭕️ [Pending] | Verify live Screen Recording and Accessibility permissions and input behavior on a separately paired macOS desktop. |
 | 🟠 [Next] | Move to continuous capture, measure end-to-end latency, and add a low-latency hardware video path with lossless refresh and a separate cursor channel. |
-| 🟠 [Next] | Deliver Axum signaling, WebRTC direct and TURN paths, SFrame, and a PQC-capable browser-only client. |
+| 🟢 [Done] | Add authenticated Axum signaling and WebRTC data channels with ICE and TURN for the Rust endpoints. |
+| 🟢 [Done] | Require SFrame for lossless desktop updates in internet mode, with keys derived from the authenticated hybrid TLS session. |
+| ⭕️ [Pending] | Run a public WSS/coturn deployment test from two independent networks and measure relay performance. |
+| 🟠 [Next] | Build a PQC-capable browser-only client and validate interoperability. |
 | 🔴 [Later] | Add provisioned device identities, passkeys, and operating-system credential storage. |
 | 🔴 [Later] | Add Windows and Linux host adapters, multi-monitor sessions, and separately approved clipboard or file transfer. |
 | 🔴 [Later] | Add a separately configured RFB interoperability gateway, commercial administration, and policy-managed unattended sessions. |

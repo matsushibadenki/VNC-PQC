@@ -66,7 +66,10 @@ pub enum Controls {
 impl Controls {
     pub fn apply(&mut self, event: Input) -> Result<()> {
         match self {
-            Self::Synthetic => Ok(()),
+            Self::Synthetic => {
+                drop(event);
+                Ok(())
+            }
             #[cfg(target_os = "macos")]
             Self::Desktop(controls) => controls.apply(event),
         }

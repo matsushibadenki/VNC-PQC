@@ -26,8 +26,13 @@
           <button type="button" class="info" id="info" aria-describedby="connection-help" aria-label="Connection information">i</button>
           <span class="tooltip" id="connection-help" role="tooltip" data-text="connectionHelp"></span>
         </div>
-        <label for="address" data-text="address">Host address</label>
-        <input id="address" maxlength="64" autocomplete="off" spellcheck="false" value="127.0.0.1:8561" required>
+        <div id="lan-address">
+          <label for="address" data-text="address">Host address</label>
+          <input id="address" maxlength="64" autocomplete="off" spellcheck="false" value="127.0.0.1:8561" required>
+        </div>
+        <div id="internet-transport" hidden>
+          <span data-text="pairedHost">Paired host</span><span>WebRTC</span>
+        </div>
         <fieldset class="segmented" aria-label="Session permission">
           <label><input type="radio" name="mode" value="view" checked><span data-text="view">View</span></label>
           <label><input type="radio" name="mode" value="control"><span data-text="control">Control</span></label>

@@ -10,60 +10,96 @@ use std::{
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt},
-    net::{TcpListener, TcpStream},
+    net::TcpListener,
     sync::mpsc,
     time::{self, MissedTickBehavior},
 };
 use vnc_core::{
     frame::Encoder,
     identity,
+    media::FrameSender,
     protocol::{self, Input, Mode, read_packet, write_packet},
-    session,
+    session::{self, HostStream, Profile, Wire},
 };
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    match args.as_slice() {
-        [command] if command == "permissions" => platform::permissions(),
-        [directory, paired] => {
-            serve(
-                directory.as_ref(),
-                paired.as_ref(),
-                "127.0.0.1:8561".parse()?,
-                false,
-            )
-            .await
+    if args.as_slice() == ["permissions"] {
+        return platform::permissions();
+    }
+    let [directory, paired, rest @ ..] = args.as_slice() else {
+        anyhow::bail!(
+            "Usage: vnc-host IDENTITY_DIR VIEWER_PUBLIC_KEY [BIND_ADDRESS | --internet CONFIG] [--synthetic]\n       vnc-host permissions"
+        );
+    };
+    let (synthetic, rest) = match rest.split_last() {
+        Some((flag, rest)) if flag == "--synthetic" => (true, rest),
+        _ => (false, rest),
+    };
+    let listener = match rest {
+        [flag, file] if flag == "--internet" => {
+            Listener::Internet(vnc_rtc::Endpoint::load(file.as_ref())?)
         }
-        [directory, paired, address] => {
-            serve(directory.as_ref(), paired.as_ref(), address.parse()?, false).await
+        [] => bind("127.0.0.1:8561".parse()?, synthetic).await?,
+        [address] => bind(address.parse()?, synthetic).await?,
+        _ => anyhow::bail!("expected BIND_ADDRESS or --internet CONFIG"),
+    };
+    serve(directory.as_ref(), paired.as_ref(), listener, synthetic).await
+}
+
+async fn bind(address: SocketAddr, synthetic: bool) -> Result<Listener> {
+    ensure!(
+        !synthetic || address.ip().is_loopback(),
+        "synthetic TCP mode is loopback-only"
+    );
+    Ok(Listener::Lan(TcpListener::bind(address).await?))
+}
+
+enum Listener {
+    Lan(TcpListener),
+    Internet(vnc_rtc::Endpoint),
+}
+
+impl Listener {
+    async fn accept(&self) -> Result<(Wire, String)> {
+        match self {
+            Self::Lan(listener) => {
+                let (socket, peer) = listener.accept().await?;
+                socket.set_nodelay(true)?;
+                Ok((Box::new(socket), peer.to_string()))
+            }
+            Self::Internet(endpoint) => loop {
+                match vnc_rtc::accept(endpoint).await {
+                    Ok(Some(peer)) => {
+                        let route = match peer.route() {
+                            vnc_rtc::Route::Direct => "WebRTC direct",
+                            vnc_rtc::Route::Relay => "WebRTC TURN",
+                        };
+                        return Ok((Box::new(peer), route.into()));
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        eprintln!("WebRTC rendezvous: {error:#}");
+                        time::sleep(Duration::from_secs(2)).await;
+                    }
+                }
+            },
         }
-        [directory, paired, address, flag] if flag == "--synthetic" => {
-            serve(directory.as_ref(), paired.as_ref(), address.parse()?, true).await
-        }
-        _ => anyhow::bail!(
-            "Usage: vnc-host IDENTITY_DIR VIEWER_PUBLIC_KEY [BIND_ADDRESS] [--synthetic]\n       vnc-host permissions"
-        ),
     }
 }
 
-async fn serve(
-    directory: &Path,
-    paired: &Path,
-    address: SocketAddr,
-    synthetic: bool,
-) -> Result<()> {
+async fn serve(directory: &Path, paired: &Path, listener: Listener, synthetic: bool) -> Result<()> {
     ensure!(
         synthetic || io::stdin().is_terminal(),
         "a foreground terminal is required for live sharing"
     );
-    ensure!(
-        !synthetic || address.ip().is_loopback(),
-        "synthetic mode is loopback-only"
-    );
     let capture = Capture::from_flag(synthetic)?;
-    let listener = TcpListener::bind(address).await?;
-    let tls = session::server_config(directory)?;
+    let profile = match &listener {
+        Listener::Lan(_) => Profile::Lan,
+        Listener::Internet(_) => Profile::WebRtc,
+    };
+    let tls = session::server_config(directory, profile)?;
     let signer = identity::load_signer(directory)?;
     let viewer = identity::load_public(paired)?;
     let key_id = pqc_kit::signer_key_id(&viewer)?;
@@ -77,10 +113,15 @@ async fn serve(
         }
     });
 
-    println!(
-        "Listening on {}. Paired viewer {label}.",
-        listener.local_addr()?
-    );
+    match &listener {
+        Listener::Lan(socket) => println!(
+            "Listening on {}. Paired viewer {label}.",
+            socket.local_addr()?
+        ),
+        Listener::Internet(_) => {
+            println!("Registering for WebRTC signaling. Paired viewer {label}.")
+        }
+    }
     if synthetic {
         println!("Synthetic capture. Remote input has no effect on this machine.");
     }
@@ -95,10 +136,9 @@ async fn serve(
                     continue;
                 }
             };
-            socket.set_nodelay(true)?;
             let (mut stream, mode) = match time::timeout(
                 session::HANDSHAKE_TIMEOUT,
-                session::accept(socket, tls.clone(), &signer, &viewer),
+                session::accept(socket, tls.clone(), &signer, &viewer, profile),
             )
             .await
             {
@@ -145,7 +185,9 @@ async fn serve(
                 continue;
             }
             println!("Sharing with {peer} ({mode:?}). Type 'stop' and press Enter to disconnect.");
-            if let Err(error) = active(stream, mode, controls, capture, &mut console).await {
+            let frames = profile.frame_sender(&stream, mode)?;
+            if let Err(error) = active(stream, mode, controls, capture, frames, &mut console).await
+            {
                 eprintln!("Session ended: {error:#}");
             }
             println!("Sharing stopped.");
@@ -158,7 +200,7 @@ async fn serve(
 }
 
 async fn approval(
-    stream: &mut tokio_rustls::server::TlsStream<TcpStream>,
+    stream: &mut HostStream,
     console: &mut mpsc::Receiver<String>,
     request: u64,
 ) -> Result<bool> {
@@ -180,16 +222,17 @@ async fn approval(
 }
 
 async fn active(
-    stream: tokio_rustls::server::TlsStream<TcpStream>,
+    stream: HostStream,
     mode: Mode,
     controls: Option<Controls>,
     capture: Capture,
+    frames: FrameSender,
     console: &mut mpsc::Receiver<String>,
 ) -> Result<()> {
     let (reader, mut writer) = tokio::io::split(stream);
     tokio::select! {
         result = incoming(reader, controls) => result,
-        result = outgoing(&mut writer, mode, capture) => result,
+        result = outgoing(&mut writer, mode, capture, frames) => result,
         _ = async { while console.recv().await.is_some_and(|line| line.trim() != "stop") {} } => Ok(()),
         _ = time::sleep(Duration::from_secs(3600)) => Ok(()),
     }?;
@@ -206,7 +249,7 @@ async fn incoming(
     let mut events = 0;
     loop {
         let packet = time::timeout(
-            Duration::from_secs(20),
+            protocol::PEER_TIMEOUT,
             read_packet(&mut reader, protocol::INPUT_LIMIT),
         )
         .await
@@ -237,6 +280,7 @@ async fn outgoing(
     writer: &mut (impl AsyncWrite + Unpin),
     mode: Mode,
     capture: Capture,
+    mut frames: FrameSender,
 ) -> Result<()> {
     time::timeout(
         Duration::from_secs(8),
@@ -247,6 +291,7 @@ async fn outgoing(
     interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut encoder = Encoder::default();
     let mut tick = 0;
+    let mut last_send = time::Instant::now();
     loop {
         interval.tick().await;
         let (next, packet) = tokio::task::spawn_blocking(move || {
@@ -255,8 +300,13 @@ async fn outgoing(
         })
         .await??;
         encoder = next;
+        let packet = packet.map(|frame| frames.encode(frame)).transpose()?;
+        let packet = packet
+            .as_deref()
+            .or_else(|| (last_send.elapsed() >= protocol::HEARTBEAT).then_some(&[protocol::PING]));
         if let Some(packet) = packet {
-            time::timeout(Duration::from_secs(8), write_packet(writer, &packet)).await??;
+            time::timeout(Duration::from_secs(8), write_packet(writer, packet)).await??;
+            last_send = time::Instant::now();
         }
         tick = tick.wrapping_add(1);
     }

@@ -57,7 +57,7 @@ h1 { font-size: 18px; margin: 0; font-weight: 660; }
 .info { width: 19px; height: 19px; border-radius: 50%; padding: 0; color: var(--muted); background: transparent; border-color: currentColor; font-size: 12px; }
 .tooltip { display: none; position: absolute; z-index: 1; inset: 28px 0 auto; padding: 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); font-size: 13px; line-height: 1.45; }
 .info:is(:hover, :focus) + .tooltip { display: block; }
-form > label { display: block; margin: 0 0 7px; color: #dcdeea; font-size: 14px; }
+#lan-address > label { display: block; margin: 0 0 7px; color: #dcdeea; font-size: 14px; }
 #address { width: 100%; padding: 8px 10px; height: 36px; background: var(--workspace); font-family: ui-monospace, monospace; font-size: 13px; }
 .segmented { padding: 2px; border: 1px solid var(--line); border-radius: 7px; margin: 16px 0; display: grid; grid-template-columns: 1fr 1fr; min-width: 0; background: var(--panel); }
 .segmented label { position: relative; cursor: pointer; text-align: center; }
@@ -110,3 +110,6 @@ body.panel-window #control-panel { margin: 0; padding: 0; border: 0; }
   .display-area { flex: 1; min-height: 330px; padding-inline-start: max(16px, env(safe-area-inset-left)); }
   .toolbar { padding-inline: 16px; }
 }
+
+#internet-transport { display: flex; min-height: 36px; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--workspace); color: #dcdeea; font-size: 13px; }
+#internet-transport > :last-child { color: var(--accent); }

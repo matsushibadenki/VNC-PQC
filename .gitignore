@@ -11,3 +11,5 @@
 *.pem
 *.p12
 *.log
+*.token
+*.turn-password

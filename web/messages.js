@@ -1,6 +1,6 @@
 export const messages = {
   en: {
-    language: 'Language', connection: 'Connection', address: 'Host address', mode: 'Session permission',
+    language: 'Language', connection: 'Connection', address: 'Host address', pairedHost: 'Paired host', internetHelp: 'Connect to the paired host over the internet. The host must approve each session.', mode: 'Session permission',
     view: 'View', control: 'Control', connect: 'Connect', disconnect: 'Disconnect',
     controls: 'Controls', trackpad: 'Pointer and keyboard', float: 'Float panel', dock: 'Dock panel',
     display: 'Remote display', noSession: 'No active session', showScreen: 'Show display',
@@ -11,7 +11,7 @@ export const messages = {
     missingToken: 'Open the launch link printed by the viewer.',
   },
   ja: {
-    language: '言語', connection: '接続', address: 'ホストアドレス', mode: '接続権限',
+    language: '言語', connection: '接続', address: 'ホストアドレス', pairedHost: 'ペアリング済みホスト', internetHelp: 'ペアリング済みホストにインターネット経由で接続します。接続ごとにホスト側で承認が必要です。', mode: '接続権限',
     view: '閲覧', control: '操作', connect: '接続', disconnect: '切断',
     controls: '操作パネル', trackpad: 'ポインタとキーボード', float: 'パネルを分離', dock: 'パネルを戻す',
     display: 'リモート画面', noSession: '接続されていません', showScreen: '画面を表示',
@@ -22,7 +22,7 @@ export const messages = {
     missingToken: 'ビューアに表示された起動リンクを開いてください。',
   },
   'zh-CN': {
-    language: '语言', connection: '连接', address: '主机地址', mode: '会话权限',
+    language: '语言', connection: '连接', address: '主机地址', pairedHost: '已配对主机', internetHelp: '通过互联网连接已配对主机。每次连接均需主机批准。', mode: '会话权限',
     view: '查看', control: '控制', connect: '连接', disconnect: '断开',
     controls: '控制面板', trackpad: '指针和键盘', float: '浮动面板', dock: '停靠面板',
     display: '远程屏幕', noSession: '无活动会话', showScreen: '显示屏幕',

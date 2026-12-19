@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use axum::{
     Router,
     extract::{
@@ -19,8 +19,8 @@ use tokio::{
     time,
 };
 use vnc_core::{
-    protocol::{self, Input, Mode, read_packet, write_packet},
-    session::{self, Viewer},
+    protocol::{self, Input, Mode, write_packet},
+    session::{self, Profile, Viewer},
 };
 
 const INPUT_WAIT: Duration = Duration::from_secs(5);
@@ -32,18 +32,29 @@ struct Bridge {
     origin: String,
     token: String,
     viewer: Viewer,
+    endpoint: Option<vnc_rtc::Endpoint>,
     active: Semaphore,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Connect {
-    address: SocketAddr,
+    address: Option<SocketAddr>,
     mode: Mode,
 }
 
-pub async fn run(directory: &Path, certificate: &Path, public_key: &Path) -> Result<()> {
-    let viewer = Viewer::load(directory, certificate, public_key)?;
+pub async fn run(
+    directory: &Path,
+    certificate: &Path,
+    public_key: &Path,
+    endpoint: Option<vnc_rtc::Endpoint>,
+) -> Result<()> {
+    let profile = if endpoint.is_some() {
+        Profile::WebRtc
+    } else {
+        Profile::Lan
+    };
+    let viewer = Viewer::load(directory, certificate, public_key, profile)?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let host = listener.local_addr()?.to_string();
     let origin = format!("http://{host}");
@@ -51,12 +62,18 @@ pub async fn run(directory: &Path, certificate: &Path, public_key: &Path) -> Res
     aws_lc_rs::rand::fill(&mut token)
         .map_err(|_| anyhow::anyhow!("generate browser launch token"))?;
     let token = URL_SAFE_NO_PAD.encode(token);
-    let url = format!("{origin}/#launch={token}");
+    let transport = if endpoint.is_some() {
+        "?transport=webrtc"
+    } else {
+        ""
+    };
+    let url = format!("{origin}/{transport}#launch={token}");
     let bridge = Arc::new(Bridge {
         host,
         origin,
         token,
         viewer,
+        endpoint,
         active: Semaphore::new(1),
     });
     let app = Router::new()
@@ -141,21 +158,31 @@ async fn upgrade(
                 let _ = status(&mut socket, "busy").await;
                 return;
             };
-            if let Err(error) = handle(&mut socket, &bridge.viewer).await {
+            if let Err(error) = handle(&mut socket, &bridge).await {
                 eprintln!("Browser session ended: {error:#}");
                 let _ = status(&mut socket, "failed").await;
             }
         })
 }
 
-async fn handle(ws: &mut WebSocket, viewer: &Viewer) -> Result<()> {
+async fn handle(ws: &mut WebSocket, bridge: &Bridge) -> Result<()> {
     let Some(Ok(Message::Text(request))) = time::timeout(INPUT_WAIT, ws.recv()).await? else {
         anyhow::bail!("missing browser session request");
     };
     let Connect { address, mode } = serde_json::from_str(&request)?;
     status(ws, "connecting").await?;
-    let mut stream = tokio::select! {
-        result = viewer.connect(address, mode) => result?,
+    let (mut stream, route) = tokio::select! {
+        result = async {
+            if let Some(endpoint) = &bridge.endpoint {
+                let peer = vnc_rtc::connect(endpoint).await?;
+                let route = peer.route();
+                let stream = bridge.viewer.connect_webrtc(Box::new(peer), mode).await?;
+                Ok::<_, anyhow::Error>((stream, Some(route)))
+            } else {
+                let stream = bridge.viewer.connect(address.context("missing host address")?, mode).await?;
+                Ok((stream, None))
+            }
+        } => result?,
         _ = ws.recv() => return Ok(()),
     };
     status(ws, "waiting").await?;
@@ -167,6 +194,17 @@ async fn handle(ws: &mut WebSocket, viewer: &Viewer) -> Result<()> {
         status(ws, "denied").await?;
         return Ok(());
     }
+    if let Some(route) = route {
+        status(
+            ws,
+            if route == vnc_rtc::Route::Relay {
+                "route-relay"
+            } else {
+                "route-direct"
+            },
+        )
+        .await?;
+    }
     status(
         ws,
         if mode == Mode::Control {
@@ -176,16 +214,21 @@ async fn handle(ws: &mut WebSocket, viewer: &Viewer) -> Result<()> {
         },
     )
     .await?;
+    let profile = if route.is_some() {
+        Profile::WebRtc
+    } else {
+        Profile::Lan
+    };
+    let mut frames_reader = profile.frame_receiver(&stream, mode)?;
     let (mut reader, mut writer) = io::split(stream);
-    let mut heartbeat = time::interval(Duration::from_secs(5));
+    let mut heartbeat = time::interval(protocol::HEARTBEAT);
 
     // Keep the reader alive across browser inputs and heartbeats.
     let (send, mut frames) = tokio::sync::mpsc::channel(2);
     tokio::select! {
         result = async {
             loop {
-                let frame = read_packet(&mut reader, protocol::FRAME_LIMIT).await?;
-                ensure!(frame.first() == Some(&protocol::FRAME), "unexpected host packet");
+                let Some(frame) = frames_reader.read(&mut reader).await? else { continue; };
                 send.send(frame).await.context("browser frame receiver closed")?;
             }
         } => result,

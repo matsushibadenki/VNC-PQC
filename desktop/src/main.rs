@@ -19,8 +19,8 @@ use tokio::{
 };
 use vnc_core::{
     frame::Document,
-    protocol::{self, Input, Mode, read_packet, write_packet},
-    session::{self, Viewer},
+    protocol::{self, Input, Mode, write_packet},
+    session::{self, Profile, Viewer},
 };
 
 const MAIN: &str = "main";
@@ -29,6 +29,7 @@ const DISPLAY: &str = "display";
 
 struct Application {
     viewer: Arc<Viewer>,
+    endpoint: Option<vnc_rtc::Endpoint>,
     state: Mutex<Session>,
     renderer: Mutex<Option<Renderer>>,
 }
@@ -37,6 +38,7 @@ struct Application {
 struct Session {
     number: u64,
     status: &'static str,
+    route: Option<&'static str>,
     cancel: Option<oneshot::Sender<()>>,
     input: Option<mpsc::Sender<Input>>,
     document: Document,
@@ -48,6 +50,7 @@ impl Session {
             let _ = cancel.send(());
         }
         self.input = None;
+        self.route = None;
         self.document = Document::default();
         self.status = status;
     }
@@ -61,19 +64,24 @@ impl Session {
 struct Snapshot {
     status: &'static str,
     floating: bool,
+    internet: bool,
+    route: Option<&'static str>,
 }
 
 #[derive(Deserialize)]
 struct Request {
-    address: SocketAddr,
+    address: Option<SocketAddr>,
     mode: Mode,
 }
 
 #[tauri::command]
 fn snapshot(app: AppHandle, shared: State<Application>) -> Snapshot {
+    let state = shared.state.lock().unwrap();
     Snapshot {
-        status: shared.state.lock().unwrap().status,
+        status: state.status,
         floating: app.get_webview_window(CONTROLS).is_some(),
+        internet: shared.endpoint.is_some(),
+        route: state.route,
     }
 }
 
@@ -151,8 +159,9 @@ fn panel(app: AppHandle, floating: bool) -> Result<bool, String> {
                 WebviewUrl::App("index.html#controls".into()),
             )
             .title("VNC PQC")
-            .inner_size(300.0, 210.0)
-            .min_inner_size(250.0, 185.0)
+            .theme(Some(tauri::Theme::Dark))
+            .inner_size(300.0, 230.0)
+            .min_inner_size(250.0, 220.0)
             .always_on_top(true)
             .build()
             .map_err(|error| error.to_string())?;
@@ -176,12 +185,20 @@ async fn session_loop(
     mut input: mpsc::Receiver<Input>,
     cancelled: &mut oneshot::Receiver<()>,
 ) -> Result<&'static str> {
-    let Some(stream) = (tokio::select! {
+    let Some((stream, route)) = (tokio::select! {
         result = async {
-            let mut stream = viewer.connect(request.address, request.mode).await?;
-            update_status(app, number, "waiting")?;
+            let shared = app.state::<Application>();
+            let (mut stream, route) = if let Some(endpoint) = &shared.endpoint {
+                let peer = vnc_rtc::connect(endpoint).await?;
+                let route = if peer.route() == vnc_rtc::Route::Relay { "relay" } else { "direct" };
+                (viewer.connect_webrtc(Box::new(peer), request.mode).await?, Some(route))
+            } else {
+                let address = request.address.context("missing host address")?;
+                (viewer.connect(address, request.mode).await?, None)
+            };
+            update_status(app, number, "waiting", None)?;
             let approved = session::await_approval(&mut stream, request.mode).await?;
-            Ok::<_, anyhow::Error>(approved.then_some(stream))
+            Ok::<_, anyhow::Error>(approved.then_some((stream, route)))
         } => result?,
         _ = &mut *cancelled => return Ok("idle"),
     }) else {
@@ -195,15 +212,22 @@ async fn session_loop(
         } else {
             "view"
         },
+        route,
     )?;
     dispatch_display(app, open_display);
 
+    let profile = if route.is_some() {
+        Profile::WebRtc
+    } else {
+        Profile::Lan
+    };
+    let mut frames = profile.frame_receiver(&stream, request.mode)?;
     let (mut reader, mut writer) = io::split(stream);
-    let mut heartbeat = time::interval(Duration::from_secs(5));
+    let mut heartbeat = time::interval(protocol::HEARTBEAT);
     tokio::select! {
         result = async {
             loop {
-                let bytes = read_packet(&mut reader, protocol::FRAME_LIMIT).await?;
+                let Some(bytes) = frames.read(&mut reader).await? else { continue; };
                 let handle = app.clone();
                 tokio::task::spawn_blocking(move || {
                     let shared = handle.state::<Application>();
@@ -233,11 +257,17 @@ async fn session_loop(
     }
 }
 
-fn update_status(app: &AppHandle, number: u64, status: &'static str) -> Result<()> {
+fn update_status(
+    app: &AppHandle,
+    number: u64,
+    status: &'static str,
+    route: Option<&'static str>,
+) -> Result<()> {
     let shared = app.state::<Application>();
     let mut state = shared.state.lock().unwrap();
     ensure!(state.number == number, "session ended");
     state.status = status;
+    state.route = route;
     Ok(())
 }
 
@@ -263,6 +293,7 @@ fn open_display(app: &AppHandle) -> Result<()> {
     }
     let window = WindowBuilder::new(app, DISPLAY)
         .title("VNC PQC")
+        .theme(Some(tauri::Theme::Dark))
         .inner_size(960.0, 540.0)
         .min_inner_size(320.0, 220.0)
         .visible(false)
@@ -323,17 +354,31 @@ fn close_display(app: &AppHandle) -> Result<()> {
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let [directory, certificate, host_key] = args.as_slice() else {
-        anyhow::bail!("Usage: vnc-desktop IDENTITY_DIR HOST_CERTIFICATE HOST_PUBLIC_KEY");
+    let [directory, certificate, host_key, rest @ ..] = args.as_slice() else {
+        anyhow::bail!(
+            "Usage: vnc-desktop IDENTITY_DIR HOST_CERTIFICATE HOST_PUBLIC_KEY [--internet CONFIG]"
+        );
+    };
+    let endpoint = match rest {
+        [] => None,
+        [flag, path] if flag == "--internet" => Some(vnc_rtc::Endpoint::load(Path::new(path))?),
+        _ => anyhow::bail!("expected --internet CONFIG"),
+    };
+    let profile = if endpoint.is_some() {
+        Profile::WebRtc
+    } else {
+        Profile::Lan
     };
     let viewer = Viewer::load(
         Path::new(directory),
         Path::new(certificate),
         Path::new(host_key),
+        profile,
     )?;
     tauri::Builder::default()
         .manage(Application {
             viewer: Arc::new(viewer),
+            endpoint,
             state: Mutex::new(Session {
                 status: "idle",
                 ..Default::default()

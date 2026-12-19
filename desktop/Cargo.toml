@@ -6,10 +6,9 @@ edition.workspace = true
 [dependencies]
 anyhow.workspace = true
 serde.workspace = true
-pqc-kit.workspace = true
-rustls.workspace = true
 tokio.workspace = true
 vnc-core.workspace = true
+vnc-rtc.workspace = true
 tauri = { version = "2.13", features = ["unstable"] }
 wgpu = { version = "27", default-features = false, features = ["std", "metal", "dx12", "vulkan", "wgsl"] }
 pollster = "0.4"

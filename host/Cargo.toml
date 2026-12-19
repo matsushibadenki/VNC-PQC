@@ -7,9 +7,9 @@ edition.workspace = true
 anyhow.workspace = true
 pqc-kit.workspace = true
 tokio.workspace = true
-tokio-rustls.workspace = true
 serde_json.workspace = true
 vnc-core.workspace = true
+vnc-rtc.workspace = true
 
 [build-dependencies]
 cc = "1"

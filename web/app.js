@@ -13,6 +13,8 @@ const preferences = {
 let lang = preferences.get('language') || navigator.language;
 lang = lang.startsWith('ja') ? 'ja' : lang.startsWith('zh') ? 'zh-CN' : 'en';
 let state = 'idle';
+let route = null;
+let internet = !native && new URLSearchParams(location.search).get('transport') === 'webrtc';
 let floated = false;
 let socket;
 let haveFrame = false;
@@ -22,7 +24,7 @@ let pendingInput = 0;
 const launchKey = new URLSearchParams(location.hash.slice(1)).get('launch');
 if (launchKey && !native) {
   sessionStorage.setItem('launch', launchKey);
-  history.replaceState(null, '', location.pathname);
+  history.replaceState(null, '', location.pathname + location.search);
 }
 const token = native ? '' : sessionStorage.getItem('launch');
 const active = () => state === 'view' || state === 'control';
@@ -36,7 +38,13 @@ const text = (id, word) => {
 function render() {
   document.body.dataset.state = state;
   document.body.dataset.floating = floated && !floatingWindow ? (native ? 'native' : 'browser') : '';
-  text('status', words()[active() ? (state === 'view' ? 'viewActive' : 'controlActive') : state]);
+  const message = words()[active() ? (state === 'view' ? 'viewActive' : 'controlActive') : state];
+  const path = active() && route ? (route === 'relay' ? 'TURN' : 'WebRTC') : '';
+  text('status', path ? `${message} · ${path}` : message);
+  get('lan-address').hidden = internet;
+  get('address').disabled = internet;
+  get('internet-transport').hidden = !internet;
+  text('connection-help', !native && !token ? words().missingToken : words()[internet ? 'internetHelp' : 'connectionHelp']);
   const empty = native && active() ? 'nativeDisplay' : busy() && !active() ? state : 'noSession';
   text('empty', words()[empty]);
   get('placeholder').hidden = !native && active() && haveFrame;
@@ -66,7 +74,6 @@ function localize() {
   ]) {
     document.querySelector(selector).setAttribute('aria-label', words()[key]);
   }
-  if (!native && !token) text('connection-help', words().missingToken);
   render();
 }
 
@@ -75,6 +82,7 @@ function setState(next) {
     state = next;
     if (!active()) {
       haveFrame = false;
+      if (!busy()) route = null;
       screen.width = 0;
     }
     render();
@@ -160,7 +168,8 @@ function browserConnect(request) {
   source.addEventListener('message', ({ data }) => {
     if (socket !== source) return;
     if (typeof data === 'string') {
-      if (['connecting', 'waiting', 'denied', 'busy', 'failed', 'view', 'control'].includes(data)) setState(data);
+      if (data === 'route-direct' || data === 'route-relay') route = data.slice(6);
+      else if (['connecting', 'waiting', 'denied', 'busy', 'failed', 'view', 'control'].includes(data)) setState(data);
       else fail();
       return;
     }
@@ -178,7 +187,7 @@ function browserConnect(request) {
 get('connection').addEventListener('submit', async (event) => {
   event.preventDefault();
   if (busy()) return;
-  const request = { address: get('address').value.trim(), mode: new FormData(event.currentTarget).get('mode') };
+  const request = { address: internet ? null : get('address').value.trim(), mode: new FormData(event.currentTarget).get('mode') };
   setState('connecting');
   try {
     if (native) await native('connect', { request });
@@ -340,6 +349,8 @@ if (native) {
     try {
       const snapshot = await native('snapshot');
       floated = snapshot.floating;
+      internet = snapshot.internet;
+      route = snapshot.route;
       setState(snapshot.status);
       render();
     } finally {

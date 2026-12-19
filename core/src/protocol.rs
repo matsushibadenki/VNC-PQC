@@ -1,5 +1,6 @@
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 pub const APPROVED: u8 = 1;
@@ -8,9 +9,13 @@ pub const INPUT: u8 = 3;
 pub const PING: u8 = 4;
 pub const FRAME: u8 = 16;
 pub const DENIED: u8 = 17;
+pub const SFRAME: u8 = 18;
 pub const FRAME_LIMIT: usize = 20 * 1024 * 1024;
+pub const WIRE_LIMIT: usize = FRAME_LIMIT + 40;
 pub const INPUT_LIMIT: usize = 1024;
 pub const COORD_MAX: u16 = 10_000;
+pub const HEARTBEAT: Duration = Duration::from_secs(5);
+pub const PEER_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -108,7 +113,7 @@ pub async fn read_packet(reader: &mut (impl AsyncRead + Unpin), limit: usize) ->
 
 pub async fn write_packet(writer: &mut (impl AsyncWrite + Unpin), packet: &[u8]) -> Result<()> {
     ensure!(
-        !packet.is_empty() && packet.len() <= FRAME_LIMIT,
+        !packet.is_empty() && packet.len() <= WIRE_LIMIT,
         "invalid packet size"
     );
     writer.write_u32(packet.len() as u32).await?;

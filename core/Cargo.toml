@@ -9,6 +9,7 @@ png.workspace = true
 pqc-kit.workspace = true
 rustls.workspace = true
 rustls-pemfile.workspace = true
+sframe = "2.1.1"
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
